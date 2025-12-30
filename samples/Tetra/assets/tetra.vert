@@ -6,6 +6,7 @@ in vec4 ciColor;
 in vec3 ciNormal;
 
 in vec3 centroidPosition;
+in mat4 aModelMatrix;
 
 uniform mat4 ciViewProjection;
 uniform mat4 ciModelViewProjection;
@@ -26,13 +27,22 @@ out VertexData {
 } vVertexOut;
 
 void main() {
+    // Apply boid transformation to centroid
+    vec3 transformedCentroid = (aModelMatrix * vec4(centroidPosition, 1.0)).xyz;
+
+    // Scale vertices around the (potentially transformed) centroid
     vec3 scaledPos = ( ciPosition.xyz - centroidPosition ) * tetraScaleFactor;
-    gl_Position = ciModelViewProjection * ( vec4( centroidPosition, 1.0 ) + vec4( scaledPos, 1.0 ) );
-    vVertexOut.position = ciModelView * ciPosition;
+
+    // Apply boid transformation to the final position
+    vec4 finalPosition = aModelMatrix * ( vec4( centroidPosition, 1.0 ) + vec4( scaledPos, 1.0 ) );
+    gl_Position = ciModelViewProjection * finalPosition;
+
+    vVertexOut.position = ciModelView * (aModelMatrix * ciPosition);
     vVertexOut.normal = ciNormalMatrix * ciNormal;
     vVertexOut.color = ciColor;
 
-    vec3 distFromSphereCenter = centroidPosition - boundingSphere.xyz;
+    // Use transformed centroid for visibility check
+    vec3 distFromSphereCenter = transformedCentroid - boundingSphere.xyz;
     float distSquared = dot( distFromSphereCenter, distFromSphereCenter );
     vVertexOut.isVisible = distSquared > ( boundingSphere.w * boundingSphere.w ) ? 0 : 1;
 }

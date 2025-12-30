@@ -7,6 +7,7 @@
 
 #include "TetraMesh.h"
 #include "DeferredRenderer.h"
+#include "BoidSystem.h"
 
 using namespace ci;
 using namespace ci::app;
@@ -30,8 +31,9 @@ class TetraApp : public App {
     void createParams();
     void toggleDebug();
     void updateCutPlane();
-    void updateBoundingSphere();    
+    void updateBoundingSphere();
     void updateTetraScale();
+    void updateBoidMatrices();
     void generateTetraBatch( const TetraTopologyRef& tetraTopology );
     struct DrawArraysIndirectCommand{                                                     
         GLuint vertexCount;                                                               
@@ -67,6 +69,9 @@ class TetraApp : public App {
     gl::VboRef                  mIndirectBuffer;
     gl::VboRef                  mModelMatricesVbo;
     bool                        mEnableDebug = true;
+
+    BoidSystem                  mBoidSystem;
+    double                      mLastUpdateTime = 0.0;
 };
 
 void TetraApp::generateTetraBatch( const TetraTopologyRef& tetraTopology )
@@ -172,7 +177,7 @@ void TetraApp::resize()
 
 void TetraApp::createParams()
 {
-    mParams = params::InterfaceGl::create( getWindow(), "Tetra Control", toPixels( ivec2( 300, 400 ) ) );
+    mParams = params::InterfaceGl::create( getWindow(), "Tetra Control", toPixels( ivec2( 300, 650 ) ) );
     mParams->addParam( "CutPlaneX", &mCutPlaneX ).step( .01f ).min( -1.0f).max(1.0f).updateFn( std::bind( &TetraApp::updateCutPlane, this  ) );
     mParams->addParam( "CutPlaneY", &mCutPlaneY ).step( .01f ).min( -1.0f).max(1.0f).updateFn( std::bind( &TetraApp::updateCutPlane, this  ) );
     mParams->addParam( "CutPlaneZ", &mCutPlaneZ ).step( .01f ).min( -1.0f).max(1.0f).updateFn( std::bind( &TetraApp::updateCutPlane, this  ) );
@@ -189,6 +194,42 @@ void TetraApp::createParams()
     &TetraApp::updateTetraScale, this ) );
     mParams->addSeparator();
     mParams->addParam( "Toggle debug", &mEnableDebug ).updateFn( std::bind( &TetraApp::toggleDebug, this ) );
+
+    // Boid system parameters
+    mParams->addSeparator();
+    mParams->addText( "Boid System" );
+    mParams->addParam( "Enable Boids", [this](bool enabled) { mBoidSystem.setEnabled(enabled); },
+        [this]() { return mBoidSystem.isEnabled(); } );
+    mParams->addParam( "Max Speed", [this](float speed) { mBoidSystem.setMaxSpeed(speed); },
+        [this]() { return mBoidSystem.getMaxSpeed(); } ).step(0.1f).min(0.1f).max(20.0f);
+    mParams->addParam( "Max Force", [this](float force) { mBoidSystem.setMaxForce(force); },
+        [this]() { return mBoidSystem.getMaxForce(); } ).step(0.01f).min(0.01f).max(1.0f);
+
+    mParams->addSeparator();
+    mParams->addText( "Separation" );
+    mParams->addParam( "Sep Radius", [this](float radius) { mBoidSystem.setSeparationRadius(radius); },
+        [this]() { return mBoidSystem.getSeparationRadius(); } ).step(0.1f).min(0.1f).max(10.0f);
+    mParams->addParam( "Sep Weight", [this](float weight) { mBoidSystem.setSeparationWeight(weight); },
+        [this]() { return mBoidSystem.getSeparationWeight(); } ).step(0.1f).min(0.0f).max(5.0f);
+
+    mParams->addSeparator();
+    mParams->addText( "Alignment" );
+    mParams->addParam( "Align Radius", [this](float radius) { mBoidSystem.setAlignmentRadius(radius); },
+        [this]() { return mBoidSystem.getAlignmentRadius(); } ).step(0.1f).min(0.1f).max(20.0f);
+    mParams->addParam( "Align Weight", [this](float weight) { mBoidSystem.setAlignmentWeight(weight); },
+        [this]() { return mBoidSystem.getAlignmentWeight(); } ).step(0.1f).min(0.0f).max(5.0f);
+
+    mParams->addSeparator();
+    mParams->addText( "Cohesion" );
+    mParams->addParam( "Cohesion Radius", [this](float radius) { mBoidSystem.setCohesionRadius(radius); },
+        [this]() { return mBoidSystem.getCohesionRadius(); } ).step(0.1f).min(0.1f).max(20.0f);
+    mParams->addParam( "Cohesion Weight", [this](float weight) { mBoidSystem.setCohesionWeight(weight); },
+        [this]() { return mBoidSystem.getCohesionWeight(); } ).step(0.1f).min(0.0f).max(5.0f);
+
+    mParams->addSeparator();
+    mParams->addText( "Home Attraction" );
+    mParams->addParam( "Home Weight", [this](float weight) { mBoidSystem.setHomeAttractionWeight(weight); },
+        [this]() { return mBoidSystem.getHomeAttractionWeight(); } ).step(0.1f).min(0.0f).max(5.0f);
 }
 
 void TetraApp::updateTetraScale()
@@ -196,6 +237,22 @@ void TetraApp::updateTetraScale()
     if( ! mTetraMdiBatch ) return;
 
     mTetraMdiBatch->getGlslProg()->uniform( "tetraScaleFactor", mTetraScaleFactor );
+}
+
+void TetraApp::updateBoidMatrices()
+{
+    if( ! mModelMatricesVbo ) return;
+
+    const auto& boids = mBoidSystem.getBoids();
+
+    for( size_t i = 0; i < boids.size(); ++i ) {
+        // Create translation from home position to current boid position
+        vec3 offset = boids[i].position - boids[i].homePosition;
+        mModelMatrices[i] = glm::translate( mat4(1.0f), offset );
+    }
+
+    // Upload updated matrices to GPU
+    mModelMatricesVbo->bufferData( mModelMatrices.size() * sizeof(mat4), mModelMatrices.data(), GL_DYNAMIC_DRAW );
 }
 
 void TetraApp::toggleDebug()
@@ -231,6 +288,11 @@ void TetraApp::setup()
     // cellSize, facetAngle, facetSize, facetDistance, cellEdgeRatio
     mMesh = TetraMesh::create( getAssetPath("8lbs.off"), 10.0, 20, 1.4, 0.8, 3 );
     generateTetraBatch( mMesh->getTopology() );
+
+    // Initialize boid system with centroid positions as home positions
+    mBoidSystem.initialize( mCentroids );
+    mLastUpdateTime = getElapsedSeconds();
+
     auto boundingSphere = Sphere::calculateBoundingSphere( mMesh->getTriMesh()->getPositions<3>(), mMesh->getTriMesh()->getNumVertices() );
     mCamera = mCamera.calcFraming( boundingSphere );
     mCamUi = CameraUi( &mCamera );
@@ -258,12 +320,20 @@ void TetraApp::update()
     getWindow()->setTitle( "FPS : " +std::to_string( getAverageFps() ) );
     mCutPlaneTransform = mat4();
     const vec3 fromVec = vec3( 0, 0, 1 );
-    vec3 toVec = normalize( vec3( mCutPlaneX, mCutPlaneY, mCutPlaneZ ) ); 
+    vec3 toVec = normalize( vec3( mCutPlaneX, mCutPlaneY, mCutPlaneZ ) );
     auto q = glm::quat( fromVec, toVec );
     auto m = glm::toMat4( q );
     mCutPlaneTransform *= glm::translate( vec3( 0, 0, mCutPlaneDistance ) );
     mCutPlaneTransform *= m;
-    
+
+    // Update boid system
+    double currentTime = getElapsedSeconds();
+    float deltaTime = static_cast<float>(currentTime - mLastUpdateTime);
+    mLastUpdateTime = currentTime;
+
+    mBoidSystem.update( deltaTime );
+    updateBoidMatrices();
+
     if( mDeferredRenderer )
         mDeferredRenderer->update();
 }
